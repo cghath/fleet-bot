@@ -72,6 +72,67 @@ def parse_ship_token(token: str) -> tuple[str, int]:
     return token, 1
 
 
+MAX_QTY = 999               # same ceiling as /addship and /setship
+MAX_MESSAGE = 2000          # Discord's limit for plain message text
+MAX_EMBED_DESCRIPTION = 4096
+
+
+def shorten(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def chunk_lines(lines: list[str], limit: int) -> list[str]:
+    """Join lines with newlines into as few strings as possible, each within `limit`."""
+    chunks: list[str] = []
+    current = ""
+    for line in lines:
+        line = shorten(line, limit)
+        candidate = f"{current}\n{line}" if current else line
+        if len(candidate) > limit:
+            chunks.append(current)
+            current = line
+        else:
+            current = candidate
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def join_limited(items: list[str], limit: int, sep: str = ", ") -> str:
+    """Join items, replacing whatever doesn't fit in `limit` with '…and N more'."""
+    full = sep.join(items)
+    if len(full) <= limit:
+        return full
+    budget = limit - len(f"{sep}…and {len(items)} more")
+    kept: list[str] = []
+    used = 0
+    for item in items:
+        cost = len(item) + (len(sep) if kept else 0)
+        if used + cost > budget:
+            break
+        kept.append(item)
+        used += cost
+    return sep.join(kept + [f"…and {len(items) - len(kept)} more"])
+
+
+async def send_list_embed(
+    interaction: discord.Interaction, title: str, lines: list[str],
+    color: discord.Color, footer: str,
+):
+    """Reply with a list embed, continuing in follow-up messages if it's too long for one."""
+    chunks = chunk_lines(lines, MAX_EMBED_DESCRIPTION)
+    for i, chunk in enumerate(chunks):
+        embed = discord.Embed(title=shorten(title, 256), description=chunk, color=color)
+        if len(chunks) > 1:
+            embed.set_footer(text=f"{footer} • page {i + 1} of {len(chunks)}")
+        else:
+            embed.set_footer(text=footer)
+        if i == 0:
+            await interaction.response.send_message(embed=embed)
+        else:
+            await interaction.followup.send(embed=embed)
+
+
 # ---------------------------------------------------------------------------
 # Lifecycle
 # ---------------------------------------------------------------------------
@@ -128,24 +189,31 @@ async def addships(interaction: discord.Interaction, ships: str):
 
     added_lines = []
     not_found = []
+    bad_qty = []
     for token in tokens:
         name, qty = parse_ship_token(token)
         canonical = await db.catalog_resolve(DB_PATH, name)
         if canonical is None:
-            not_found.append(token)
+            not_found.append(shorten(token, 100))
+            continue
+        if not 1 <= qty <= MAX_QTY:
+            bad_qty.append(shorten(token, 100))
             continue
         new_qty = await db.fleet_add(DB_PATH, interaction.guild_id, interaction.user.id, canonical, qty)
         added_lines.append(f"+{qty}x {canonical} (now {new_qty}x)")
 
-    parts = []
+    lines = []
     if added_lines:
-        parts.append("✅ **Added:**\n" + "\n".join(added_lines))
+        lines += ["✅ **Added:**", *added_lines, ""]
+    if bad_qty:
+        lines += [f"⚠️ **Not added** (quantity must be 1–{MAX_QTY}):", *bad_qty, ""]
     if not_found:
-        parts.append(
-            "⚠️ **Not recognized** (check spelling, or ask an admin to `/addshiptype`):\n"
-            + ", ".join(not_found)
-        )
-    await interaction.followup.send("\n\n".join(parts) or "Nothing was added.")
+        lines += [
+            "⚠️ **Not recognized** (check spelling, or ask an admin to `/addshiptype`):",
+            *not_found,
+        ]
+    for chunk in chunk_lines(lines, MAX_MESSAGE):
+        await interaction.followup.send(chunk)
 
 
 # --- Interactive multi-select picker for /addshipsmenu ---------------------
@@ -170,12 +238,12 @@ async def manufacturer_autocomplete(interaction: discord.Interaction, current: s
 
 
 def _add_header(search: str, page: int, total_pages: int, total_results: int, pending: list[str]) -> str:
-    hint = f' matching **{search}**' if search else ''
+    hint = f' matching **{shorten(search, 100)}**' if search else ''
     header = f"**Ships{hint}** ({total_results} found) — tick your picks, then hit Confirm:"
     if total_pages > 1:
         header += f"\nPage {page + 1} of {total_pages} — use the buttons to browse."
     if pending:
-        header += f"\n\n📋 **Pending ({len(pending)}):** {', '.join(pending)}"
+        header += f"\n\n📋 **Pending ({len(pending)}):** {join_limited(pending, 1500)}"
     return header
 
 
@@ -262,7 +330,7 @@ class ShipPickerView(discord.ui.View):
             lines.append(f"• {name} (now {new_qty}x)")
         for item in self.children:
             item.disabled = True
-        result = "✅ **Added to your fleet:**\n" + "\n".join(lines)
+        result = "✅ **Added to your fleet:**\n" + join_limited(lines, 1800, "\n")
         result += "\n\n*Run `/addshipsmenu` again to add more.*"
         await interaction.response.edit_message(content=result, view=self)
         self.stop()
@@ -368,7 +436,7 @@ def _remove_header(fleet: list, page: int, total_pages: int, pending: list[str])
     if total_pages > 1:
         header += f"\nPage {page + 1} of {total_pages} — use the buttons to browse."
     if pending:
-        header += f"\n\n🗑️ **Pending removal ({len(pending)}):** {', '.join(pending)}"
+        header += f"\n\n🗑️ **Pending removal ({len(pending)}):** {join_limited(pending, 1500)}"
     return header
 
 
@@ -445,7 +513,7 @@ class RemoveShipView(discord.ui.View):
             removed_lines.append(f"• {name}")
         for item in self.children:
             item.disabled = True
-        result = "🗑️ **Removed from your fleet:**\n" + "\n".join(removed_lines)
+        result = "🗑️ **Removed from your fleet:**\n" + join_limited(removed_lines, 1800, "\n")
         result += "\n\n*Run `/removeshipsmenu` again to remove more.*"
         await interaction.response.edit_message(content=result, view=self)
         self.stop()
@@ -521,11 +589,13 @@ async def myfleet(interaction: discord.Interaction):
         )
         return
 
-    embed = discord.Embed(title=f"{interaction.user.display_name}'s Fleet", color=discord.Color.blue())
-    lines = [f"{qty}x {name}" for name, qty in fleet]
-    embed.description = "\n".join(lines)
-    embed.set_footer(text=f"{sum(q for _, q in fleet)} ship(s) total across {len(fleet)} type(s)")
-    await interaction.response.send_message(embed=embed)
+    await send_list_embed(
+        interaction,
+        title=f"{interaction.user.display_name}'s Fleet",
+        lines=[f"{qty}x {name}" for name, qty in fleet],
+        color=discord.Color.blue(),
+        footer=f"{sum(q for _, q in fleet)} ship(s) total across {len(fleet)} type(s)",
+    )
 
 
 @bot.tree.command(name="fleet", description="Show another member's registered fleet")
@@ -538,11 +608,13 @@ async def fleet(interaction: discord.Interaction, member: discord.Member):
         )
         return
 
-    embed = discord.Embed(title=f"{member.display_name}'s Fleet", color=discord.Color.blue())
-    lines = [f"{qty}x {name}" for name, qty in fleet_rows]
-    embed.description = "\n".join(lines)
-    embed.set_footer(text=f"{sum(q for _, q in fleet_rows)} ship(s) total across {len(fleet_rows)} type(s)")
-    await interaction.response.send_message(embed=embed)
+    await send_list_embed(
+        interaction,
+        title=f"{member.display_name}'s Fleet",
+        lines=[f"{qty}x {name}" for name, qty in fleet_rows],
+        color=discord.Color.blue(),
+        footer=f"{sum(q for _, q in fleet_rows)} ship(s) total across {len(fleet_rows)} type(s)",
+    )
 
 
 @bot.tree.command(name="whohas", description="See who in this server owns a given ship")
@@ -562,13 +634,13 @@ async def whohas(interaction: discord.Interaction, ship: str):
         return
 
     lines = [f"{fmt_member(interaction.guild, uid)} — {qty}x" for uid, qty in owners]
-    embed = discord.Embed(
+    await send_list_embed(
+        interaction,
         title=f"Who has: {canonical}",
-        description="\n".join(lines),
+        lines=lines,
         color=discord.Color.green(),
+        footer=f"{len(owners)} member(s) own a {canonical}",
     )
-    embed.set_footer(text=f"{len(owners)} member(s) own a {canonical}")
-    await interaction.response.send_message(embed=embed)
 
 
 @bot.tree.command(name="compare", description="Find ships you and another member both own")
@@ -586,13 +658,13 @@ async def compare(interaction: discord.Interaction, member: discord.Member):
         return
 
     lines = [f"**{name}** — you: {qa}x, {member.display_name}: {qb}x" for name, qa, qb in common]
-    embed = discord.Embed(
+    await send_list_embed(
+        interaction,
         title=f"Ships in common: {interaction.user.display_name} & {member.display_name}",
-        description="\n".join(lines),
+        lines=lines,
         color=discord.Color.purple(),
+        footer=f"{len(common)} ship type(s) in common",
     )
-    embed.set_footer(text=f"{len(common)} ship type(s) in common")
-    await interaction.response.send_message(embed=embed)
 
 
 @bot.tree.command(
@@ -968,7 +1040,6 @@ async def updatecatalog(interaction: discord.Interaction):
 
     added = []
     skipped = 0
-    errors = 0
     page = 1
 
     try:
@@ -980,8 +1051,14 @@ async def updatecatalog(interaction: discord.Interaction):
                     timeout=aiohttp.ClientTimeout(total=15),
                 ) as resp:
                     if resp.status != 200:
-                        errors += 1
-                        break
+                        log.warning(f"updatecatalog: API returned HTTP {resp.status} on page {page}")
+                        await interaction.followup.send(
+                            f"⚠️ The ship API returned an error (HTTP {resp.status}) on page {page}, "
+                            f"so the sync didn't finish. {len(added)} new ship(s) were added before "
+                            f"it stopped. Try again later.",
+                            ephemeral=True,
+                        )
+                        return
                     payload = await resp.json(content_type=None)
 
                 ships = payload.get("data", [])
@@ -1079,16 +1156,20 @@ async def removeshiptype(interaction: discord.Interaction, name: str):
         await interaction.response.send_message(f"**{name}** wasn't in the catalog.", ephemeral=True)
 
 
+@updatecatalog.error
 @addshiptype.error
 @removeshiptype.error
 async def admin_command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
     if isinstance(error, app_commands.MissingPermissions):
-        await interaction.response.send_message(
-            "You need the **Manage Server** permission to do that.", ephemeral=True
-        )
+        message = "You need the **Manage Server** permission to do that."
     else:
         log.exception("Unhandled command error", exc_info=error)
-        await interaction.response.send_message("Something went wrong running that command.", ephemeral=True)
+        message = "Something went wrong running that command."
+    # /updatecatalog defers first, so the initial response may already be used up.
+    if interaction.response.is_done():
+        await interaction.followup.send(message, ephemeral=True)
+    else:
+        await interaction.response.send_message(message, ephemeral=True)
 
 
 if __name__ == "__main__":
