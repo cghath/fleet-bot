@@ -276,6 +276,8 @@ RENAMED_SHIPS = {
     "Hull A": "MISC Hull A",
     "Hull B": "MISC Hull B",
     "Hull C": "MISC Hull C",
+    "L-21": "L-21 Wolf",
+    "L-22": "L-22 Alpha Wolf",
     "L21": "L-21 Wolf",
     "L22": "L-22 Alpha Wolf",
     "Prospector": "MISC Prospector",
