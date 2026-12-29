@@ -9,7 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import database as db  # noqa: E402
-from ship_import import ImportProblem, ShipMatcher, plan_catalog_sync, read_fleet_file  # noqa: E402
+from ship_import import ImportProblem, ShipMatcher, already_owned_lines, plan_catalog_sync, read_fleet_file  # noqa: E402
 from ships_seed import RENAMED_SHIPS, SHIP_SEED  # noqa: E402
 
 NAMES = [name for name, _ in SHIP_SEED]
@@ -93,6 +93,14 @@ class Files(unittest.TestCase):
     def test_too_many(self):
         with self.assertRaises(ImportProblem):
             M.build_entries([(f"ship {i}", 1) for i in range(301)])
+
+
+class AlreadyOwned(unittest.TestCase):
+    def test_lines(self):
+        self.assertEqual(
+            already_owned_lines({"Galaxy": 1, "Carrack": 2, "Vulture": 1}, {"Galaxy": 1, "Carrack": 3, "Nomad": 1}),
+            ["Galaxy: you have 1, adding makes 2", "Carrack: you have 3, adding makes 5"])
+        self.assertEqual(already_owned_lines({"Galaxy": 1}, {}), [])
 
 
 class CatalogSync(unittest.TestCase):
