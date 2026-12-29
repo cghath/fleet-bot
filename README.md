@@ -44,7 +44,7 @@ To import a file instead, attach it to the command's `file` option (1 MB max):
 - **Plain text:** same formats as the text box
 
 The bot corrects typos and common nicknames, asks about anything unclear, and
-shows a private preview. Nothing is saved until you choose:
+shows a private preview, including which ships you already have. Nothing is saved until you choose:
 
 - **Add to my fleet** adds the list on top of what you already have.
 - **Replace my fleet** makes your fleet match the list exactly. It shows what

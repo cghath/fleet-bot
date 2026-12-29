@@ -20,7 +20,8 @@ from dotenv import load_dotenv
 
 import database as db
 from ship_import import (
-    MAX_FILE_BYTES, MAX_QTY, Entry, ImportProblem, ShipMatcher, plan_catalog_sync, read_fleet_file,
+    MAX_FILE_BYTES, MAX_QTY, Entry, ImportProblem, ShipMatcher, already_owned_lines,
+    plan_catalog_sync, read_fleet_file,
 )
 from ships_seed import RENAMED_SHIPS, SHIP_SEED
 
@@ -203,7 +204,8 @@ async def show_import_preview(
             content=f"⚠️ {problem}\nRun `/addships` to try again.", embed=None, view=None
         )
         return
-    view = ImportPreviewView(interaction, entries)
+    owned = dict(await db.fleet_get_user(DB_PATH, interaction.guild_id, interaction.user.id))
+    view = ImportPreviewView(interaction, entries, owned)
     await interaction.edit_original_response(content=None, embed=view.preview_embed(), view=view)
 
 
@@ -275,11 +277,12 @@ class ResolveShipSelect(discord.ui.Select):
 
 
 class ImportPreviewView(discord.ui.View):
-    def __init__(self, interaction: discord.Interaction, entries: list[Entry]):
+    def __init__(self, interaction: discord.Interaction, entries: list[Entry], owned: dict[str, int]):
         # Discord stops letting us edit a private message after 15 minutes.
         super().__init__(timeout=600)
         self.origin = interaction
         self.entries = entries
+        self.owned = owned
         self.finished = False
         self.resolver: ResolveShipSelect | None = None
         self.refresh()
@@ -339,7 +342,13 @@ class ImportPreviewView(discord.ui.View):
 
         parts = []
         if matched:
-            parts.append("✅ **Ready to save**\n" + join_limited(matched, 2000, "\n"))
+            parts.append("✅ **Ready to save**\n" + join_limited(matched, 1400, "\n"))
+        already = already_owned_lines(totals, self.owned)
+        if already:
+            parts.append(
+                "✋ **Already in your fleet** (check before you add these again)\n"
+                + join_limited(already, 500, "\n")
+            )
         if unclear:
             parts.append("❓ **Not sure** (pick from the menu below)\n" + join_limited(unclear, 500))
         if unknown:
@@ -388,6 +397,7 @@ class ImportPreviewView(discord.ui.View):
     @discord.ui.button(label="Replace my fleet", style=discord.ButtonStyle.danger, row=1)
     async def replace_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         current = await db.fleet_get_user(DB_PATH, interaction.guild_id, interaction.user.id)
+        self.owned = dict(current)
         confirm = ConfirmReplaceView(self)
         await interaction.response.edit_message(embed=confirm.build_embed(current), view=confirm)
 

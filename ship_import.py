@@ -248,6 +248,14 @@ class ShipMatcher:
         return entries
 
 
+def already_owned_lines(totals: dict[str, int], owned: dict[str, int]) -> list[str]:
+    """One line per listed ship the member already has, showing what adding would do."""
+    return [
+        f"{name}: you have {owned[name]}, adding makes {owned[name] + qty}"
+        for name, qty in totals.items() if owned.get(name)
+    ]
+
+
 # ---------- Files ----------
 
 _NAME_KEYS = ["name", "ship", "shipname", "model", "modelname", "vehicle", "defaulttext"]
