@@ -12,7 +12,14 @@ Tables:
           ship_name TEXT, quantity INTEGER, updated_at TEXT)
         -- who owns what, scoped per-server.
         -- UNIQUE(guild_id, user_id, ship_name)
+
+    ship_alias(old_name TEXT PRIMARY KEY, ship_name TEXT)
+        -- former names of ships in the catalog, so they still work when typed
+        -- and aren't added again as separate ships.
 """
+
+import os
+import sqlite3
 
 import aiosqlite
 from datetime import datetime, timezone
@@ -33,6 +40,11 @@ CREATE TABLE IF NOT EXISTS fleet (
     UNIQUE(guild_id, user_id, ship_name)
 );
 
+CREATE TABLE IF NOT EXISTS ship_alias (
+    old_name TEXT PRIMARY KEY COLLATE NOCASE,
+    ship_name TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_fleet_guild_ship ON fleet(guild_id, ship_name);
 CREATE INDEX IF NOT EXISTS idx_fleet_guild_user ON fleet(guild_id, user_id);
 """
@@ -49,13 +61,115 @@ async def init_db(db_path: str):
 
 
 async def seed_catalog(db_path: str, ships: list[tuple[str, str]]):
-    """Insert seed ships into the catalog, ignoring ones that already exist."""
+    """Insert seed ships into the catalog, ignoring ones that already exist under any name."""
+    async with aiosqlite.connect(db_path) as db:
+        for name, manufacturer in ships:
+            if await _find_ship(db, name) is None:
+                await db.execute(
+                    "INSERT INTO ship_catalog (name, manufacturer) VALUES (?, ?)", (name, manufacturer)
+                )
+        await db.commit()
+
+
+async def _find_ship(db, name: str) -> str | None:
+    """Catalog name matching `name`, or the ship that `name` used to refer to."""
+    cur = await db.execute("SELECT name FROM ship_catalog WHERE name = ? COLLATE NOCASE", (name,))
+    row = await cur.fetchone()
+    if row is None:
+        cur = await db.execute(
+            "SELECT c.name FROM ship_alias a "
+            "JOIN ship_catalog c ON c.name = a.ship_name COLLATE NOCASE WHERE a.old_name = ?",
+            (name,),
+        )
+        row = await cur.fetchone()
+    return row[0] if row else None
+
+
+# ---------- Merging ships listed under two names ----------
+
+async def _rename_ship(db, old: str, new: str) -> int:
+    """Move everything from `old` to `new`. Returns how many fleet entries moved."""
+    if old.lower() == new.lower():
+        return 0
+    cur = await db.execute("SELECT name FROM ship_catalog WHERE name = ? COLLATE NOCASE", (new,))
+    row = await cur.fetchone()
+    if row:
+        new = row[0]
+    else:
+        cur = await db.execute("SELECT manufacturer FROM ship_catalog WHERE name = ? COLLATE NOCASE", (old,))
+        row = await cur.fetchone()
+        await db.execute(
+            "INSERT INTO ship_catalog (name, manufacturer) VALUES (?, ?)", (new, row[0] if row else "Unknown")
+        )
+    # A member who has both names keeps both quantities, added together.
+    await db.execute(
+        "INSERT INTO fleet (guild_id, user_id, ship_name, quantity, updated_at) "
+        "SELECT guild_id, user_id, ?, quantity, updated_at FROM fleet WHERE ship_name = ? COLLATE NOCASE "
+        "ON CONFLICT(guild_id, user_id, ship_name) DO UPDATE SET quantity=quantity+excluded.quantity",
+        (new, old),
+    )
+    cur = await db.execute("DELETE FROM fleet WHERE ship_name = ? COLLATE NOCASE", (old,))
+    moved = cur.rowcount
+    await db.execute("DELETE FROM ship_catalog WHERE name = ? COLLATE NOCASE", (old,))
+    await db.execute("UPDATE ship_alias SET ship_name = ? WHERE ship_name = ? COLLATE NOCASE", (new, old))
+    await db.execute("DELETE FROM ship_alias WHERE old_name = ?", (new,))
+    await db.execute("INSERT OR REPLACE INTO ship_alias (old_name, ship_name) VALUES (?, ?)", (old, new))
+    return moved
+
+
+async def apply_renames(db_path: str, renames: dict[str, str]) -> tuple[int, int]:
+    """
+    Apply known renames at startup, all or nothing. Backs the database up first
+    if there is anything to move. Returns (ships renamed, fleet entries moved).
+    """
+    async with aiosqlite.connect(db_path) as db:
+        cur = await db.execute("SELECT name FROM ship_catalog UNION SELECT ship_name FROM fleet")
+        present = {row[0].lower() for row in await cur.fetchall()}
+        cur = await db.execute("SELECT old_name FROM ship_alias")
+        done = {row[0].lower() for row in await cur.fetchall()}
+        in_use = [old for old in renames if old.lower() in present]
+        if in_use:
+            await _backup(db, f"{db_path}.before-ship-merge.bak")
+        moved = 0
+        for old, new in renames.items():
+            if old in in_use or old.lower() not in done:
+                moved += await _rename_ship(db, old, new)
+        await db.commit()
+        return len(in_use), moved
+
+
+async def _backup(db, path: str):
+    """Copy the open database to `path`, keeping any earlier backup there."""
+    if os.path.exists(path):
+        return
+    partial = path + ".partial"
+    target = sqlite3.connect(partial, check_same_thread=False)
+    try:
+        await db.backup(target)
+    finally:
+        target.close()
+    os.replace(partial, path)
+
+
+async def catalog_sync(db_path: str, ships: list[tuple[str, str]], renames: dict[str, str]):
+    """Add `ships` and apply `renames` in one transaction."""
     async with aiosqlite.connect(db_path) as db:
         await db.executemany(
-            "INSERT OR IGNORE INTO ship_catalog (name, manufacturer) VALUES (?, ?)",
-            ships,
+            "INSERT OR IGNORE INTO ship_catalog (name, manufacturer) VALUES (?, ?)", ships
         )
+        for old, new in renames.items():
+            await _rename_ship(db, old, new)
         await db.commit()
+
+
+async def alias_all(db_path: str) -> dict[str, str]:
+    """Every former name that still leads to a ship in the catalog."""
+    async with aiosqlite.connect(db_path) as db:
+        cur = await db.execute(
+            "SELECT a.old_name, c.name FROM ship_alias a "
+            "JOIN ship_catalog c ON c.name = a.ship_name COLLATE NOCASE"
+        )
+        return dict(await cur.fetchall())
 
 
 # ---------- Catalog management ----------
@@ -63,10 +177,7 @@ async def seed_catalog(db_path: str, ships: list[tuple[str, str]]):
 async def catalog_add(db_path: str, name: str, manufacturer: str = "Unknown") -> bool:
     """Add a new ship to the catalog. Returns False if it already existed."""
     async with aiosqlite.connect(db_path) as db:
-        cur = await db.execute(
-            "SELECT 1 FROM ship_catalog WHERE name = ? COLLATE NOCASE", (name,)
-        )
-        if await cur.fetchone():
+        if await _find_ship(db, name):
             return False
         await db.execute(
             "INSERT INTO ship_catalog (name, manufacturer) VALUES (?, ?)",
@@ -107,13 +218,9 @@ async def catalog_all(db_path: str) -> list[str]:
 
 
 async def catalog_resolve(db_path: str, name: str) -> str | None:
-    """Return the canonical-cased catalog name matching `name`, or None."""
+    """Return the canonical catalog name for `name` (current or former), or None."""
     async with aiosqlite.connect(db_path) as db:
-        cur = await db.execute(
-            "SELECT name FROM ship_catalog WHERE name = ? COLLATE NOCASE", (name,)
-        )
-        row = await cur.fetchone()
-        return row[0] if row else None
+        return await _find_ship(db, name)
 
 
 # ---------- Fleet management ----------
@@ -142,6 +249,27 @@ async def fleet_add(db_path: str, guild_id: int, user_id: int, ship_name: str, q
             )
         await db.commit()
         return new_qty
+
+
+async def fleet_save_many(
+    db_path: str, guild_id: int, user_id: int, ships: dict[str, int], replace: bool = False
+):
+    """
+    Save a whole list in one transaction, so a failure part-way changes nothing.
+    Adds to existing quantities, or with replace=True makes the fleet exactly `ships`.
+    """
+    now = _now()
+    async with aiosqlite.connect(db_path) as db:
+        if replace:
+            await db.execute("DELETE FROM fleet WHERE guild_id=? AND user_id=?", (guild_id, user_id))
+        await db.executemany(
+            "INSERT INTO fleet (guild_id, user_id, ship_name, quantity, updated_at) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(guild_id, user_id, ship_name) "
+            "DO UPDATE SET quantity=quantity+excluded.quantity, updated_at=excluded.updated_at",
+            [(guild_id, user_id, name, qty, now) for name, qty in ships.items()],
+        )
+        await db.commit()
 
 
 async def fleet_set(db_path: str, guild_id: int, user_id: int, ship_name: str, qty: int):

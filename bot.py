@@ -8,8 +8,8 @@ Run with:  python bot.py
 Requires a .env file (copy .env.example) with DISCORD_TOKEN set.
 """
 
+import asyncio
 import os
-import re
 import logging
 import aiohttp
 
@@ -19,7 +19,10 @@ from discord.ext import commands
 from dotenv import load_dotenv
 
 import database as db
-from ships_seed import SHIP_SEED
+from ship_import import (
+    MAX_FILE_BYTES, MAX_QTY, Entry, ImportProblem, ShipMatcher, plan_catalog_sync, read_fleet_file,
+)
+from ships_seed import RENAMED_SHIPS, SHIP_SEED
 
 load_dotenv()
 
@@ -57,23 +60,6 @@ def fmt_member(guild: discord.Guild, user_id: int) -> str:
     return member.display_name if member else f"<@{user_id}> (left server)"
 
 
-_QTY_SUFFIX = re.compile(r"^(.+?)\s+[xX](\d+)$")
-
-
-def parse_ship_token(token: str) -> tuple[str, int]:
-    """
-    Parse one entry from a comma-separated bulk-add string.
-    'Carrack x2' -> ('Carrack', 2).  Plain 'Carrack' -> ('Carrack', 1).
-    """
-    token = token.strip()
-    match = _QTY_SUFFIX.match(token)
-    if match:
-        return match.group(1).strip(), int(match.group(2))
-    return token, 1
-
-
-MAX_QTY = 999               # same ceiling as /addship and /setship
-MAX_MESSAGE = 2000          # Discord's limit for plain message text
 MAX_EMBED_DESCRIPTION = 4096
 
 
@@ -140,6 +126,13 @@ async def send_list_embed(
 @bot.event
 async def on_ready():
     await db.init_db(DB_PATH)
+    try:
+        renamed, moved = await db.apply_renames(DB_PATH, RENAMED_SHIPS)
+        if renamed:
+            log.info(f"Merged {renamed} old ship name(s) into current ones; {moved} fleet entries moved.")
+    except Exception as exc:
+        # Nothing was changed, so the bot can carry on with the old names.
+        log.exception("Couldn't merge old ship names", exc_info=exc)
     await db.seed_catalog(DB_PATH, SHIP_SEED)
 
     if GUILD_ID:
@@ -175,45 +168,317 @@ async def addship(interaction: discord.Interaction, ship: str, quantity: app_com
     )
 
 
-@bot.tree.command(name="addships", description="Add multiple ships at once, comma-separated")
-@app_commands.describe(
-    ships="Comma-separated ship names, e.g. 'Cutlass Black, Carrack, Vulture x2'"
-)
-async def addships(interaction: discord.Interaction, ships: str):
-    tokens = [t.strip() for t in ships.split(",") if t.strip()]
-    if not tokens:
-        await interaction.response.send_message("Give me at least one ship name.", ephemeral=True)
+# --- Bulk add: /addships -----------------------------------------------------
+#
+# A pasted list or an uploaded file becomes a list of Entry objects, shown in a
+# private preview. Nothing is saved until the member picks Add or Replace.
+
+LIST_BOX_LIMIT = 4000       # Discord's limit for a pop-up text box
+
+
+def _quote(raw: str) -> str:
+    """A member's own text, made safe to show inside a message."""
+    return "“" + discord.utils.escape_markdown(shorten(raw, 60)) + "”"
+
+
+def build_entries(
+    catalog: list[str], aliases: dict[str, str], text: str | None, file_data: bytes | None
+) -> list[Entry]:
+    """Parse and match a list. CPU-bound, so call it through asyncio.to_thread."""
+    matcher = ShipMatcher(catalog, aliases)
+    pairs = read_fleet_file(file_data, matcher) if file_data is not None else matcher.parse_text(text or "")
+    return matcher.build_entries(pairs)
+
+
+async def show_import_preview(
+    interaction: discord.Interaction, text: str | None = None, file_data: bytes | None = None,
+):
+    """Fill in the (already deferred) private response with a preview of the list."""
+    catalog = await db.catalog_all(DB_PATH)
+    aliases = await db.alias_all(DB_PATH)
+    try:
+        entries = await asyncio.to_thread(build_entries, catalog, aliases, text, file_data)
+    except ImportProblem as problem:
+        await interaction.edit_original_response(
+            content=f"⚠️ {problem}\nRun `/addships` to try again.", embed=None, view=None
+        )
         return
+    view = ImportPreviewView(interaction, entries)
+    await interaction.edit_original_response(content=None, embed=view.preview_embed(), view=view)
 
-    await interaction.response.defer()
 
-    added_lines = []
-    not_found = []
-    bad_qty = []
-    for token in tokens:
-        name, qty = parse_ship_token(token)
-        canonical = await db.catalog_resolve(DB_PATH, name)
-        if canonical is None:
-            not_found.append(shorten(token, 100))
-            continue
-        if not 1 <= qty <= MAX_QTY:
-            bad_qty.append(shorten(token, 100))
-            continue
-        new_qty = await db.fleet_add(DB_PATH, interaction.guild_id, interaction.user.id, canonical, qty)
-        added_lines.append(f"+{qty}x {canonical} (now {new_qty}x)")
+class ShipListModal(discord.ui.Modal, title="Add ships to your fleet"):
+    ships = discord.ui.TextInput(
+        label="Your ships, one per line or comma-separated",
+        style=discord.TextStyle.paragraph,
+        placeholder="2x Cutlass Black\nCarrack\nVulture x2, connie andromeda",
+        max_length=LIST_BOX_LIMIT,
+    )
 
-    lines = []
-    if added_lines:
-        lines += ["✅ **Added:**", *added_lines, ""]
-    if bad_qty:
-        lines += [f"⚠️ **Not added** (quantity must be 1–{MAX_QTY}):", *bad_qty, ""]
-    if not_found:
-        lines += [
-            "⚠️ **Not recognized** (check spelling, or ask an admin to `/addshiptype`):",
-            *not_found,
+    def __init__(self, prefill: str = "", previous: "ImportPreviewView | None" = None):
+        super().__init__()
+        self.ships.default = prefill or None
+        self.previous = previous
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if self.previous is None:
+            await interaction.response.defer(ephemeral=True, thinking=True)
+        else:
+            if self.previous.finished:
+                await interaction.response.send_message(
+                    "That list was already saved or cancelled. Run `/addships` to start another.",
+                    ephemeral=True,
+                )
+                return
+            self.previous.finished = True
+            self.previous.stop()
+            await interaction.response.defer()
+        await show_import_preview(interaction, text=self.ships.value)
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception):
+        await report_import_error(interaction, error)
+
+
+async def report_import_error(interaction: discord.Interaction, error: Exception):
+    log.exception("Ship import error", exc_info=error)
+    message = "Something went wrong with that list. Check `/myfleet`, then try again."
+    if interaction.response.is_done():
+        await interaction.followup.send(message, ephemeral=True)
+    else:
+        await interaction.response.send_message(message, ephemeral=True)
+
+
+class ResolveShipSelect(discord.ui.Select):
+    """Asks which ship an unclear entry means. Shown for one entry at a time."""
+
+    SKIP = "__skip__"
+
+    def __init__(self, entry: Entry, remaining: int):
+        self.entry = entry
+        suffix = f" ({remaining} left)" if remaining > 1 else ""
+        super().__init__(
+            placeholder=shorten(f"Which ship is “{shorten(entry.raw, 60)}”?{suffix}", 150),
+            options=[
+                *(discord.SelectOption(label=shorten(c, 100), value=c[:100]) for c in entry.candidates),
+                discord.SelectOption(label="None of these, skip it", value=self.SKIP),
+            ],
+            row=0,
+        )
+
+    async def callback(self, interaction: discord.Interaction):
+        view: ImportPreviewView = self.view
+        if self.values[0] != self.SKIP:
+            self.entry.ship = next(c for c in self.entry.candidates if c[:100] == self.values[0])
+        self.entry.candidates = []
+        view.refresh()
+        await interaction.response.edit_message(embed=view.preview_embed(), view=view)
+
+
+class ImportPreviewView(discord.ui.View):
+    def __init__(self, interaction: discord.Interaction, entries: list[Entry]):
+        # Discord stops letting us edit a private message after 15 minutes.
+        super().__init__(timeout=600)
+        self.origin = interaction
+        self.entries = entries
+        self.finished = False
+        self.resolver: ResolveShipSelect | None = None
+        self.refresh()
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception, item: discord.ui.Item):
+        await report_import_error(interaction, error)
+
+    # --- What the list currently means ---
+
+    def totals(self) -> dict[str, int]:
+        totals: dict[str, int] = {}
+        for e in self.entries:
+            if e.ship and e.valid_qty:
+                totals[e.ship] = totals.get(e.ship, 0) + e.qty
+        return totals
+
+    def over_limit(self) -> list[str]:
+        return [name for name, qty in self.totals().items() if qty > MAX_QTY]
+
+    def unclear(self) -> list[Entry]:
+        return [e for e in self.entries if e.valid_qty and not e.ship and e.candidates]
+
+    def left_out(self) -> int:
+        return sum(1 for e in self.entries if not e.ship or not e.valid_qty)
+
+    def as_text(self) -> str:
+        return "\n".join(f"{e.qty}x {e.ship or e.raw}" for e in self.entries)
+
+    # --- Display ---
+
+    def refresh(self):
+        if self.resolver:
+            self.remove_item(self.resolver)
+            self.resolver = None
+        unclear = self.unclear()
+        if unclear:
+            self.resolver = ResolveShipSelect(unclear[0], len(unclear))
+            self.add_item(self.resolver)
+        savable = bool(self.totals()) and not self.over_limit()
+        self.add_button.disabled = not savable
+        self.replace_button.disabled = not savable
+        self.edit_button.disabled = len(self.as_text()) > LIST_BOX_LIMIT
+
+    def preview_embed(self) -> discord.Embed:
+        totals = self.totals()
+        written: dict[str, list[str]] = {}
+        for e in self.entries:
+            if e.ship and e.valid_qty and e.raw.lower() != e.ship.lower():
+                written.setdefault(e.ship, []).append(_quote(e.raw))
+        matched = [
+            f"{qty}x {name}" + (f" ← {shorten(', '.join(written[name]), 150)}" if name in written else "")
+            for name, qty in totals.items()
         ]
-    for chunk in chunk_lines(lines, MAX_MESSAGE):
-        await interaction.followup.send(chunk)
+        unclear = [_quote(e.raw) for e in self.unclear()]
+        unknown = [_quote(e.raw) for e in self.entries if e.valid_qty and not e.ship and not e.candidates]
+        bad_qty = [f"{e.qty}x {_quote(e.raw)}" for e in self.entries if not e.valid_qty]
+
+        parts = []
+        if matched:
+            parts.append("✅ **Ready to save**\n" + join_limited(matched, 2000, "\n"))
+        if unclear:
+            parts.append("❓ **Not sure** (pick from the menu below)\n" + join_limited(unclear, 500))
+        if unknown:
+            parts.append(
+                "⚠️ **Skipped, not in the ship list** (an admin can use `/updatecatalog` or `/addshiptype`)\n"
+                + join_limited(unknown, 500)
+            )
+        if bad_qty:
+            parts.append(f"⚠️ **Skipped, quantity must be 1–{MAX_QTY}**\n" + join_limited(bad_qty, 400))
+        if self.over_limit():
+            parts.append(
+                f"⛔ **More than {MAX_QTY} in total.** Edit the list to continue: "
+                + join_limited(self.over_limit(), 300)
+            )
+        embed = discord.Embed(
+            title="Check your list", description="\n\n".join(parts), color=discord.Color.blue()
+        )
+        embed.set_footer(
+            text=f"{sum(totals.values())} ship(s), {len(totals)} type(s) • Nothing is saved yet"
+        )
+        return embed
+
+    # --- Buttons ---
+
+    async def save(self, interaction: discord.Interaction, replace: bool):
+        if self.finished:       # double click
+            await interaction.response.defer()
+            return
+        self.finished = True
+        self.stop()
+        totals = self.totals()
+        await db.fleet_save_many(
+            DB_PATH, interaction.guild_id, interaction.user.id, totals, replace=replace
+        )
+        verb = "Your fleet is now" if replace else "Added"
+        text = f"✅ {verb} **{sum(totals.values())} ship(s)** across {len(totals)} type(s)."
+        if self.left_out():
+            text += f" {self.left_out()} entry(s) from your list were skipped."
+        text += "\nUse `/myfleet` to see your fleet."
+        await interaction.response.edit_message(content=text, embed=None, view=None)
+
+    @discord.ui.button(label="Add to my fleet", style=discord.ButtonStyle.success, row=1)
+    async def add_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self.save(interaction, replace=False)
+
+    @discord.ui.button(label="Replace my fleet", style=discord.ButtonStyle.danger, row=1)
+    async def replace_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        current = await db.fleet_get_user(DB_PATH, interaction.guild_id, interaction.user.id)
+        confirm = ConfirmReplaceView(self)
+        await interaction.response.edit_message(embed=confirm.build_embed(current), view=confirm)
+
+    @discord.ui.button(label="Edit list", style=discord.ButtonStyle.secondary, row=1)
+    async def edit_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(ShipListModal(prefill=self.as_text(), previous=self))
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary, row=1)
+    async def cancel_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.finished = True
+        self.stop()
+        await interaction.response.edit_message(
+            content="Cancelled. Your fleet wasn't changed.", embed=None, view=None
+        )
+
+    async def on_timeout(self):
+        if self.finished:
+            return
+        self.finished = True
+        try:
+            await self.origin.edit_original_response(
+                content="*This list expired and nothing was saved. Run `/addships` to try again.*",
+                embed=None, view=None,
+            )
+        except discord.HTTPException:
+            pass
+
+
+class ConfirmReplaceView(discord.ui.View):
+    """Second step for Replace, since it can remove ships."""
+
+    def __init__(self, preview: ImportPreviewView):
+        super().__init__(timeout=600)
+        self.preview = preview
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception, item: discord.ui.Item):
+        await report_import_error(interaction, error)
+
+    def build_embed(self, current: list[tuple[str, int]]) -> discord.Embed:
+        totals = self.preview.totals()
+        removed = [f"{qty}x {name}" for name, qty in current if name not in totals]
+        changed = [
+            f"{name}: {qty} → {totals[name]}" for name, qty in current
+            if name in totals and totals[name] != qty
+        ]
+        parts = ["Your fleet will match this list exactly. This can't be undone."]
+        if removed:
+            parts.append(f"🗑️ **Removed ({len(removed)})**\n" + join_limited(removed, 1500, "\n"))
+        if changed:
+            parts.append(f"✏️ **Quantity changes ({len(changed)})**\n" + join_limited(changed, 1500, "\n"))
+        if not removed and not changed:
+            parts.append("Nothing you already have will be removed or changed.")
+        if self.preview.left_out():
+            parts.append(
+                f"⚠️ {self.preview.left_out()} entry(s) from your list were skipped and won't be in your fleet."
+            )
+        embed = discord.Embed(
+            title="Replace your whole fleet?", description="\n\n".join(parts), color=discord.Color.red()
+        )
+        embed.set_footer(text=f"New fleet: {sum(totals.values())} ship(s), {len(totals)} type(s)")
+        return embed
+
+    @discord.ui.button(label="Yes, replace it", style=discord.ButtonStyle.danger)
+    async def yes_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self.preview.save(interaction, replace=True)
+
+    @discord.ui.button(label="Go back", style=discord.ButtonStyle.secondary)
+    async def back_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.edit_message(embed=self.preview.preview_embed(), view=self.preview)
+
+
+@bot.tree.command(name="addships", description="Add many ships at once: paste a list or upload a fleet file")
+@app_commands.describe(file="Optional: a JSON, CSV or text file. Leave empty to paste a list instead.")
+@app_commands.guild_only()
+async def addships(interaction: discord.Interaction, file: discord.Attachment | None = None):
+    if file is None:
+        await interaction.response.send_modal(ShipListModal())
+        return
+    if file.size > MAX_FILE_BYTES:
+        await interaction.response.send_message(
+            "⚠️ That file is too big. The limit is 1 MB.", ephemeral=True
+        )
+        return
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        data = await file.read()
+    except discord.HTTPException as exc:
+        log.warning(f"addships: couldn't download attachment: {exc}")
+        await interaction.edit_original_response(content="⚠️ I couldn't download that file. Try again.")
+        return
+    await show_import_preview(interaction, file_data=data)
 
 
 # --- Interactive multi-select picker for /addshipsmenu ---------------------
@@ -759,7 +1024,7 @@ async def intro(interaction: discord.Interaction):
         name="📋 Managing Your Fleet",
         value=(
             "`/addship` — Add a single ship (with optional quantity)\n"
-            "`/addships` — Add several ships at once, comma-separated\n"
+            "`/addships` — Paste a list or upload a fleet file, then check it before saving\n"
             "`/addshipsmenu` — Pick ships from a browsable dropdown menu\n"
             "`/setship` — Set the exact quantity of a ship you own\n"
             "`/removeship` — Remove a single ship from your fleet\n"
@@ -1014,6 +1279,7 @@ def build_ship_embed(ship: dict) -> discord.Embed:
 @app_commands.autocomplete(ship=ship_autocomplete)
 async def shipinfo(interaction: discord.Interaction, ship: str):
     await interaction.response.defer()
+    ship = await db.catalog_resolve(DB_PATH, ship) or ship
     data = await fetch_ship_data(ship)
     if data is None:
         await interaction.followup.send(
@@ -1038,10 +1304,10 @@ async def shipinfo(interaction: discord.Interaction, ship: str):
 async def updatecatalog(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
 
-    added = []
-    skipped = 0
+    live: list[tuple[str, str]] = []
     page = 1
 
+    # Fetch everything before saving, so a failure part-way changes nothing.
     try:
         async with aiohttp.ClientSession() as session:
             while True:
@@ -1053,61 +1319,55 @@ async def updatecatalog(interaction: discord.Interaction):
                     if resp.status != 200:
                         log.warning(f"updatecatalog: API returned HTTP {resp.status} on page {page}")
                         await interaction.followup.send(
-                            f"⚠️ The ship API returned an error (HTTP {resp.status}) on page {page}, "
-                            f"so the sync didn't finish. {len(added)} new ship(s) were added before "
-                            f"it stopped. Try again later.",
+                            f"⚠️ The ship API returned an error (HTTP {resp.status}) on page {page}. "
+                            f"Nothing was changed. Try again later.",
                             ephemeral=True,
                         )
                         return
                     payload = await resp.json(content_type=None)
 
-                ships = payload.get("data", [])
-                meta  = payload.get("meta", {})
+                for ship in payload.get("data", []):
+                    name = (ship.get("name") or "").strip()
+                    if name:
+                        live.append((name, (ship.get("manufacturer") or {}).get("name") or "Unknown"))
 
-                for ship in ships:
-                    name = ship.get("name", "").strip()
-                    mfr  = (ship.get("manufacturer") or {}).get("name", "Unknown")
-                    if not name:
-                        continue
-                    was_added = await db.catalog_add(DB_PATH, name, mfr)
-                    if was_added:
-                        added.append(f"{name} ({mfr})")
-                    else:
-                        skipped += 1
-
-                last_page = meta.get("last_page", 1)
-                if page >= last_page:
+                if page >= payload.get("meta", {}).get("last_page", 1):
                     break
                 page += 1
-
     except Exception as exc:
         log.exception("updatecatalog API error", exc_info=exc)
         await interaction.followup.send(
-            f"⚠️ API error after page {page}: {exc}\nPartial results: {len(added)} ships added.",
+            f"⚠️ Couldn't read page {page} from the ship API. Nothing was changed. Try again later.",
             ephemeral=True,
         )
         return
 
+    added, renames = plan_catalog_sync(
+        await db.catalog_all(DB_PATH), live, await db.alias_all(DB_PATH)
+    )
+    await db.catalog_sync(DB_PATH, added, renames)
+
+    if not added and not renames:
+        await interaction.followup.send("✅ The catalog is already up to date.", ephemeral=True)
+        return
+
+    parts = []
     if added:
-        # Split into chunks if too long for one message
-        chunk_size = 30
-        chunks = [added[i:i + chunk_size] for i in range(0, len(added), chunk_size)]
-        first_chunk = "\n".join(f"• {s}" for s in chunks[0])
-        embed = discord.Embed(
-            title="✅ Catalog Updated",
-            description=f"**{len(added)} new ship(s) added:**\n{first_chunk}",
-            color=discord.Color.green(),
+        lines = [f"• {name} ({manufacturer})" for name, manufacturer in added]
+        parts.append(f"**{len(added)} new ship(s) added:**\n" + join_limited(lines, 2000, "\n"))
+    if renames:
+        lines = [f"• {old} → {new}" for old, new in renames.items()]
+        parts.append(
+            f"**{len(renames)} ship(s) renamed**, including in members' fleets:\n"
+            + join_limited(lines, 1800, "\n")
         )
-        if len(chunks) > 1:
-            embed.set_footer(text=f"Showing first {chunk_size} of {len(added)} — {skipped} already existed")
-        else:
-            embed.set_footer(text=f"{skipped} ships already in catalog, {len(added)} added")
-        await interaction.followup.send(embed=embed, ephemeral=True)
-    else:
-        await interaction.followup.send(
-            f"✅ Catalog is already up to date — all {skipped} ships from the API are already in the database.",
-            ephemeral=True,
-        )
+    await interaction.followup.send(
+        embed=discord.Embed(
+            title="✅ Catalog Updated", description="\n\n".join(parts), color=discord.Color.green()
+        ),
+        ephemeral=True,
+    )
+
 
 async def manufacturer_name_autocomplete(interaction: discord.Interaction, current: str):
     """Autocomplete for the manufacturer field on /addshiptype — suggests existing names plus free entry."""
