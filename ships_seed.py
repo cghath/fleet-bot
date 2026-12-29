@@ -1,0 +1,246 @@
+"""
+Seed list of Star Citizen ships & vehicles.
+
+This is a STARTING catalog, not guaranteed to be 100% complete or current —
+Cloud Imperium Games adds new ships several times a year (IAE, Invictus Launch
+Week, Alien Week, DefenseCon, etc). Use the /addshiptype command in Discord to
+add anything missing, and /removeshiptype to remove anything retired.
+
+Format: (ship_name, manufacturer)
+"""
+
+SHIP_SEED = [
+    # --- Aegis Dynamics ---
+    ("Avenger Titan", "Aegis Dynamics"),
+    ("Avenger Stalker", "Aegis Dynamics"),
+    ("Avenger Warlock", "Aegis Dynamics"),
+    ("Eclipse", "Aegis Dynamics"),
+    ("Gladius", "Aegis Dynamics"),
+    ("Gladius Pirate Edition", "Aegis Dynamics"),
+    ("Hammerhead", "Aegis Dynamics"),
+    ("Idris-K", "Aegis Dynamics"),
+    ("Idris-M", "Aegis Dynamics"),
+    ("Idris-P", "Aegis Dynamics"),
+    ("Javelin", "Aegis Dynamics"),
+    ("Nautilus", "Aegis Dynamics"),
+    ("Reclaimer", "Aegis Dynamics"),
+    ("Redeemer", "Aegis Dynamics"),
+    ("Retaliator Bomber", "Aegis Dynamics"),
+    ("Retaliator Base", "Aegis Dynamics"),
+    ("Sabre", "Aegis Dynamics"),
+    ("Sabre Comet", "Aegis Dynamics"),
+    ("Sabre Raven", "Aegis Dynamics"),
+    ("Tiburon", "Aegis Dynamics"),
+    ("Vanguard Harbinger", "Aegis Dynamics"),
+    ("Vanguard Hoplite", "Aegis Dynamics"),
+    ("Vanguard Sentinel", "Aegis Dynamics"),
+    ("Vanguard Warden", "Aegis Dynamics"),
+    ("Vulcan", "Aegis Dynamics"),
+
+    # --- Anvil Aerospace ---
+    ("Arrow", "Anvil Aerospace"),
+    ("Ballista", "Anvil Aerospace"),
+    ("Ballista Dunestalker", "Anvil Aerospace"),
+    ("Ballista Snowblind", "Anvil Aerospace"),
+    ("C8 Pisces", "Anvil Aerospace"),
+    ("C8 Pisces Expedition", "Anvil Aerospace"),
+    ("C8R Pisces Rescue", "Anvil Aerospace"),
+    ("C8X Pisces", "Anvil Aerospace"),
+    ("Carrack", "Anvil Aerospace"),
+    ("Carrack Expedition", "Anvil Aerospace"),
+    ("Centurion", "Anvil Aerospace"),
+    ("F7A Hornet Mk II", "Anvil Aerospace"),
+    ("F7A Hornet Mk II Wildfire", "Anvil Aerospace"),
+    ("F7C Hornet Mk II", "Anvil Aerospace"),
+    ("F7C-M Super Hornet Mk II", "Anvil Aerospace"),
+    ("F7C-R Hornet Tracker Mk II", "Anvil Aerospace"),
+    ("F7C-S Hornet Ghost Mk II", "Anvil Aerospace"),
+    ("F8C Lightning", "Anvil Aerospace"),
+    ("F8C Lightning Executive Edition", "Anvil Aerospace"),
+    ("Gladiator", "Anvil Aerospace"),
+    ("Hawk", "Anvil Aerospace"),
+    ("Hurricane", "Anvil Aerospace"),
+    ("Ironclad", "Anvil Aerospace"),
+    ("Ironclad Assault", "Anvil Aerospace"),
+    ("Odin", "Anvil Aerospace"),
+    ("Paladin", "Anvil Aerospace"),
+    ("Pulse", "Anvil Aerospace"),
+    ("Spartan", "Anvil Aerospace"),
+    ("Valkyrie", "Anvil Aerospace"),
+    ("Valkyrie Liberator Edition", "Anvil Aerospace"),
+
+    # --- Aopoa ---
+    ("Khartu-al", "Aopoa"),
+    ("Nox", "Aopoa"),
+    ("Nox Kue", "Aopoa"),
+    ("San'tok.yāi", "Aopoa"),
+
+    # --- Argo Astronautics ---
+    ("ATLS", "Argo Astronautics"),
+    ("MOLE", "Argo Astronautics"),
+    ("MOLE Carbon Edition", "Argo Astronautics"),
+    ("MOLE Talus", "Argo Astronautics"),
+    ("MPUV Cargo", "Argo Astronautics"),
+    ("MPUV Personnel", "Argo Astronautics"),
+    ("MPUV Tractor", "Argo Astronautics"),
+    ("RAFT", "Argo Astronautics"),
+    ("SRV", "Argo Astronautics"),
+
+    # --- Banu ---
+    ("Defender", "Banu"),
+    ("Merchantman", "Banu"),
+
+    # --- Consolidated Outland ---
+    ("HoverQuad", "Consolidated Outland"),
+    ("Mustang Alpha", "Consolidated Outland"),
+    ("Mustang Beta", "Consolidated Outland"),
+    ("Mustang Delta", "Consolidated Outland"),
+    ("Mustang Gamma", "Consolidated Outland"),
+    ("Mustang Omega", "Consolidated Outland"),
+    ("Nomad", "Consolidated Outland"),
+    ("Pioneer", "Consolidated Outland"),
+
+    # --- Crusader Industries ---
+    ("Ares Ion", "Crusader Industries"),
+    ("Ares Inferno", "Crusader Industries"),
+    ("Genesis Starliner", "Crusader Industries"),
+    ("Hercules A2", "Crusader Industries"),
+    ("Hercules C2", "Crusader Industries"),
+    ("Hercules M2", "Crusader Industries"),
+    ("Mercury Star Runner", "Crusader Industries"),
+    ("Spirit A1", "Crusader Industries"),
+    ("Spirit C1", "Crusader Industries"),
+    ("Spirit E1", "Crusader Industries"),
+    ("Spirit VIP", "Crusader Industries"),
+
+    # --- Drake Interplanetary ---
+    ("Buccaneer", "Drake Interplanetary"),
+    ("Caterpillar", "Drake Interplanetary"),
+    ("Caterpillar Pirate Edition", "Drake Interplanetary"),
+    ("Corsair", "Drake Interplanetary"),
+    ("Cutlass Black", "Drake Interplanetary"),
+    ("Cutlass Blue", "Drake Interplanetary"),
+    ("Cutlass Red", "Drake Interplanetary"),
+    ("Cutlass Steel", "Drake Interplanetary"),
+    ("Cutter", "Drake Interplanetary"),
+    ("Cutter Rambler", "Drake Interplanetary"),
+    ("Cutter Scout", "Drake Interplanetary"),
+    ("Dragonfly Black", "Drake Interplanetary"),
+    ("Dragonfly Yellowjacket", "Drake Interplanetary"),
+    ("Herald", "Drake Interplanetary"),
+    ("Kraken", "Drake Interplanetary"),
+    ("Kraken Privateer", "Drake Interplanetary"),
+    ("Pitbull", "Drake Interplanetary"),
+    ("Vulture", "Drake Interplanetary"),
+
+    # --- Esperia ---
+    ("Prowler", "Esperia"),
+    ("Talon", "Esperia"),
+    ("Talon Shrike", "Esperia"),
+    ("Vanduul Blade", "Esperia"),
+    ("Vanduul Glaive", "Esperia"),
+
+    # --- Gatac ---
+    ("Railen", "Gatac"),
+    ("Syulen", "Gatac"),
+
+    # --- Greycat Industrial ---
+    ("PTV", "Greycat Industrial"),
+    ("ROC", "Greycat Industrial"),
+    ("ROC-DS", "Greycat Industrial"),
+    ("STV", "Greycat Industrial"),
+
+    # --- Grey's ---
+    ("Shiv", "Grey's"),
+
+    # --- Kruger Intergalactic ---
+    ("P-52 Merlin", "Kruger Intergalactic"),
+    ("P-72 Archimedes", "Kruger Intergalactic"),
+    ("Stingray", "Kruger Intergalactic"),
+
+    # --- MISC (Musashi Industrial and Starflight Concern) ---
+    ("Endeavor", "MISC"),
+    ("Expanse", "MISC"),
+    ("Fortune", "MISC"),
+    ("Freelancer", "MISC"),
+    ("Freelancer DUR", "MISC"),
+    ("Freelancer MAX", "MISC"),
+    ("Freelancer MIS", "MISC"),
+    ("Hull A", "MISC"),
+    ("Hull B", "MISC"),
+    ("Hull C", "MISC"),
+    ("Hull D", "MISC"),
+    ("Hull E", "MISC"),
+    ("Odyssey", "MISC"),
+    ("Prospector", "MISC"),
+    ("Razor", "MISC"),
+    ("Razor EX", "MISC"),
+    ("Razor LX", "MISC"),
+    ("Reliant Kore", "MISC"),
+    ("Reliant Mako", "MISC"),
+    ("Reliant Sen", "MISC"),
+    ("Reliant Tana", "MISC"),
+    ("Starfarer", "MISC"),
+    ("Starfarer Gemini", "MISC"),
+    ("Starlancer BLD", "MISC"),
+    ("Starlancer MAX", "MISC"),
+    ("Starlancer TAC", "MISC"),
+    ("Starlite", "MISC"),
+
+    # --- Mirai ---
+    ("Guardian", "Mirai"),
+    ("Guardian MX", "Mirai"),
+    ("Guardian QI", "Mirai"),
+
+    # --- Origin Jumpworks ---
+    ("100i", "Origin Jumpworks"),
+    ("125a", "Origin Jumpworks"),
+    ("135c", "Origin Jumpworks"),
+    ("300i", "Origin Jumpworks"),
+    ("315p", "Origin Jumpworks"),
+    ("325a", "Origin Jumpworks"),
+    ("350r", "Origin Jumpworks"),
+    ("400i", "Origin Jumpworks"),
+    ("600i Explorer", "Origin Jumpworks"),
+    ("600i Touring", "Origin Jumpworks"),
+    ("685 Bounty Hunter", "Origin Jumpworks"),
+    ("890 Jump", "Origin Jumpworks"),
+    ("X1", "Origin Jumpworks"),
+    ("X1 Force", "Origin Jumpworks"),
+    ("X1 Velocity", "Origin Jumpworks"),
+
+    # --- Roberts Space Industries (RSI) ---
+    ("Apollo Medivac", "Roberts Space Industries"),
+    ("Apollo Triage", "Roberts Space Industries"),
+    ("Aurora CL", "Roberts Space Industries"),
+    ("Aurora ES", "Roberts Space Industries"),
+    ("Aurora LN", "Roberts Space Industries"),
+    ("Aurora LX", "Roberts Space Industries"),
+    ("Aurora MR", "Roberts Space Industries"),
+    ("Constellation Andromeda", "Roberts Space Industries"),
+    ("Constellation Aquila", "Roberts Space Industries"),
+    ("Constellation Phoenix", "Roberts Space Industries"),
+    ("Constellation Taurus", "Roberts Space Industries"),
+    ("Galaxy", "Roberts Space Industries"),
+    ("Mantis", "Roberts Space Industries"),
+    ("Orion", "Roberts Space Industries"),
+    ("Perseus", "Roberts Space Industries"),
+    ("Polaris", "Roberts Space Industries"),
+    ("Scorpius", "Roberts Space Industries"),
+    ("Scorpius Antares", "Roberts Space Industries"),
+    ("Zeus Mk II CL", "Roberts Space Industries"),
+    ("Zeus Mk II ES", "Roberts Space Industries"),
+    ("Zeus Mk II RC", "Roberts Space Industries"),
+
+    # --- Tumbril ---
+    ("Cyclone", "Tumbril"),
+    ("Cyclone AA", "Tumbril"),
+    ("Cyclone MT", "Tumbril"),
+    ("Cyclone RC", "Tumbril"),
+    ("Cyclone RN", "Tumbril"),
+    ("Cyclone TR", "Tumbril"),
+    ("Nova", "Tumbril"),
+    ("Ranger GT", "Tumbril"),
+    ("Ranger RC", "Tumbril"),
+    ("Ranger XL", "Tumbril"),
+]
