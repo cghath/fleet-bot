@@ -144,6 +144,27 @@ async def fleet_add(db_path: str, guild_id: int, user_id: int, ship_name: str, q
         return new_qty
 
 
+async def fleet_save_many(
+    db_path: str, guild_id: int, user_id: int, ships: dict[str, int], replace: bool = False
+):
+    """
+    Save a whole list in one transaction, so a failure part-way changes nothing.
+    Adds to existing quantities, or with replace=True makes the fleet exactly `ships`.
+    """
+    now = _now()
+    async with aiosqlite.connect(db_path) as db:
+        if replace:
+            await db.execute("DELETE FROM fleet WHERE guild_id=? AND user_id=?", (guild_id, user_id))
+        await db.executemany(
+            "INSERT INTO fleet (guild_id, user_id, ship_name, quantity, updated_at) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(guild_id, user_id, ship_name) "
+            "DO UPDATE SET quantity=quantity+excluded.quantity, updated_at=excluded.updated_at",
+            [(guild_id, user_id, name, qty, now) for name, qty in ships.items()],
+        )
+        await db.commit()
+
+
 async def fleet_set(db_path: str, guild_id: int, user_id: int, ship_name: str, qty: int):
     """Set an absolute quantity. qty <= 0 removes the entry."""
     async with aiosqlite.connect(db_path) as db:

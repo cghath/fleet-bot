@@ -8,7 +8,7 @@ a given ship, and find which ships you have in common with another member.
 | Command | Who | What it does |
 |---|---|---|
 | `/addship <ship> [quantity]` | Everyone | Add ship(s) to your own fleet (stacks if you already own one) |
-| `/addships <ships>` | Everyone | Add multiple ships in one go, comma-separated (e.g. `Cutlass Black, Carrack, Vulture x2`) |
+| `/addships [file]` | Everyone | Paste a list of ships, or upload a fleet file, and check the matches before saving |
 | `/addshipsmenu [search]` | Everyone | Pick multiple ships from an interactive dropdown instead of typing names |
 | `/setship <ship> <quantity>` | Everyone | Set an exact quantity (0 removes it) |
 | `/removeship <ship>` | Everyone | Remove a ship from your fleet entirely |
@@ -26,12 +26,31 @@ Ship names use Discord's autocomplete, so members pick from a dropdown
 instead of typing free text — this keeps `/whohas` and `/compare` reliable
 since there's no typo drift between "Connie," "Constellation," etc.
 
-> **Two ways to add several ships at once:** `/addships` is fastest if you
-> already know the exact names (type them comma-separated, optionally with
-> `x2` for quantity). `/addshipsmenu` is better if you want to browse —
-> Discord's autocomplete can't chain more than ~4-5 picks due to a 100
-> character platform limit, so that command instead opens a proper
-> multi-select dropdown with a search button to dig through the catalog.
+### Adding many ships at once
+
+`/addships` opens a text box. Paste your ships in almost any format:
+
+```
+2x Cutlass Black
+Carrack
+Vulture x2, connie andromeda
+```
+
+To import a file instead, attach it to the command's `file` option (1 MB max):
+
+- **StarJump Fleet Viewer** JSON exports
+- **Other JSON:** a list of names, or of objects with a `name` and optional `quantity`
+- **CSV:** a header row with a `name` or `ship` column and an optional `quantity` column
+- **Plain text:** same formats as the text box
+
+The bot corrects typos and common nicknames, asks about anything unclear, and
+shows a private preview. Nothing is saved until you choose:
+
+- **Add to my fleet** adds the list on top of what you already have.
+- **Replace my fleet** makes your fleet match the list exactly. It shows what
+  will be removed and asks you to confirm first.
+
+`/addshipsmenu` is still there if you'd rather browse the ship list.
 
 The bot ships with a seed list of ~170 commonly-owned ships and vehicles,
 but Star Citizen adds new ships several times a year (IAE, Invictus Launch
@@ -156,3 +175,11 @@ Either:
   needed), **or**
 - Edit `ships_seed.py` and restart the bot — new entries get added to the
   catalog automatically on startup (existing ones are left untouched).
+
+## Tests
+
+The list and file matching has unit tests that need no Discord token:
+
+```bash
+python -m unittest discover tests
+```
