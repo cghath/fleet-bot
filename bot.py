@@ -20,9 +20,9 @@ from dotenv import load_dotenv
 
 import database as db
 from ship_import import (
-    MAX_FILE_BYTES, MAX_QTY, Entry, ImportProblem, ShipMatcher, read_fleet_file,
+    MAX_FILE_BYTES, MAX_QTY, Entry, ImportProblem, ShipMatcher, plan_catalog_sync, read_fleet_file,
 )
-from ships_seed import SHIP_SEED
+from ships_seed import RENAMED_SHIPS, SHIP_SEED
 
 load_dotenv()
 
@@ -126,6 +126,13 @@ async def send_list_embed(
 @bot.event
 async def on_ready():
     await db.init_db(DB_PATH)
+    try:
+        renamed, moved = await db.apply_renames(DB_PATH, RENAMED_SHIPS)
+        if renamed:
+            log.info(f"Merged {renamed} old ship name(s) into current ones; {moved} fleet entries moved.")
+    except Exception as exc:
+        # Nothing was changed, so the bot can carry on with the old names.
+        log.exception("Couldn't merge old ship names", exc_info=exc)
     await db.seed_catalog(DB_PATH, SHIP_SEED)
 
     if GUILD_ID:
@@ -174,9 +181,11 @@ def _quote(raw: str) -> str:
     return "“" + discord.utils.escape_markdown(shorten(raw, 60)) + "”"
 
 
-def build_entries(catalog: list[str], text: str | None, file_data: bytes | None) -> list[Entry]:
+def build_entries(
+    catalog: list[str], aliases: dict[str, str], text: str | None, file_data: bytes | None
+) -> list[Entry]:
     """Parse and match a list. CPU-bound, so call it through asyncio.to_thread."""
-    matcher = ShipMatcher(catalog)
+    matcher = ShipMatcher(catalog, aliases)
     pairs = read_fleet_file(file_data, matcher) if file_data is not None else matcher.parse_text(text or "")
     return matcher.build_entries(pairs)
 
@@ -186,8 +195,9 @@ async def show_import_preview(
 ):
     """Fill in the (already deferred) private response with a preview of the list."""
     catalog = await db.catalog_all(DB_PATH)
+    aliases = await db.alias_all(DB_PATH)
     try:
-        entries = await asyncio.to_thread(build_entries, catalog, text, file_data)
+        entries = await asyncio.to_thread(build_entries, catalog, aliases, text, file_data)
     except ImportProblem as problem:
         await interaction.edit_original_response(
             content=f"⚠️ {problem}\nRun `/addships` to try again.", embed=None, view=None
@@ -1269,6 +1279,7 @@ def build_ship_embed(ship: dict) -> discord.Embed:
 @app_commands.autocomplete(ship=ship_autocomplete)
 async def shipinfo(interaction: discord.Interaction, ship: str):
     await interaction.response.defer()
+    ship = await db.catalog_resolve(DB_PATH, ship) or ship
     data = await fetch_ship_data(ship)
     if data is None:
         await interaction.followup.send(
@@ -1293,10 +1304,10 @@ async def shipinfo(interaction: discord.Interaction, ship: str):
 async def updatecatalog(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
 
-    added = []
-    skipped = 0
+    live: list[tuple[str, str]] = []
     page = 1
 
+    # Fetch everything before saving, so a failure part-way changes nothing.
     try:
         async with aiohttp.ClientSession() as session:
             while True:
@@ -1308,61 +1319,55 @@ async def updatecatalog(interaction: discord.Interaction):
                     if resp.status != 200:
                         log.warning(f"updatecatalog: API returned HTTP {resp.status} on page {page}")
                         await interaction.followup.send(
-                            f"⚠️ The ship API returned an error (HTTP {resp.status}) on page {page}, "
-                            f"so the sync didn't finish. {len(added)} new ship(s) were added before "
-                            f"it stopped. Try again later.",
+                            f"⚠️ The ship API returned an error (HTTP {resp.status}) on page {page}. "
+                            f"Nothing was changed. Try again later.",
                             ephemeral=True,
                         )
                         return
                     payload = await resp.json(content_type=None)
 
-                ships = payload.get("data", [])
-                meta  = payload.get("meta", {})
+                for ship in payload.get("data", []):
+                    name = (ship.get("name") or "").strip()
+                    if name:
+                        live.append((name, (ship.get("manufacturer") or {}).get("name") or "Unknown"))
 
-                for ship in ships:
-                    name = ship.get("name", "").strip()
-                    mfr  = (ship.get("manufacturer") or {}).get("name", "Unknown")
-                    if not name:
-                        continue
-                    was_added = await db.catalog_add(DB_PATH, name, mfr)
-                    if was_added:
-                        added.append(f"{name} ({mfr})")
-                    else:
-                        skipped += 1
-
-                last_page = meta.get("last_page", 1)
-                if page >= last_page:
+                if page >= payload.get("meta", {}).get("last_page", 1):
                     break
                 page += 1
-
     except Exception as exc:
         log.exception("updatecatalog API error", exc_info=exc)
         await interaction.followup.send(
-            f"⚠️ API error after page {page}: {exc}\nPartial results: {len(added)} ships added.",
+            f"⚠️ Couldn't read page {page} from the ship API. Nothing was changed. Try again later.",
             ephemeral=True,
         )
         return
 
+    added, renames = plan_catalog_sync(
+        await db.catalog_all(DB_PATH), live, await db.alias_all(DB_PATH)
+    )
+    await db.catalog_sync(DB_PATH, added, renames)
+
+    if not added and not renames:
+        await interaction.followup.send("✅ The catalog is already up to date.", ephemeral=True)
+        return
+
+    parts = []
     if added:
-        # Split into chunks if too long for one message
-        chunk_size = 30
-        chunks = [added[i:i + chunk_size] for i in range(0, len(added), chunk_size)]
-        first_chunk = "\n".join(f"• {s}" for s in chunks[0])
-        embed = discord.Embed(
-            title="✅ Catalog Updated",
-            description=f"**{len(added)} new ship(s) added:**\n{first_chunk}",
-            color=discord.Color.green(),
+        lines = [f"• {name} ({manufacturer})" for name, manufacturer in added]
+        parts.append(f"**{len(added)} new ship(s) added:**\n" + join_limited(lines, 2000, "\n"))
+    if renames:
+        lines = [f"• {old} → {new}" for old, new in renames.items()]
+        parts.append(
+            f"**{len(renames)} ship(s) renamed**, including in members' fleets:\n"
+            + join_limited(lines, 1800, "\n")
         )
-        if len(chunks) > 1:
-            embed.set_footer(text=f"Showing first {chunk_size} of {len(added)} — {skipped} already existed")
-        else:
-            embed.set_footer(text=f"{skipped} ships already in catalog, {len(added)} added")
-        await interaction.followup.send(embed=embed, ephemeral=True)
-    else:
-        await interaction.followup.send(
-            f"✅ Catalog is already up to date — all {skipped} ships from the API are already in the database.",
-            ephemeral=True,
-        )
+    await interaction.followup.send(
+        embed=discord.Embed(
+            title="✅ Catalog Updated", description="\n\n".join(parts), color=discord.Color.green()
+        ),
+        ephemeral=True,
+    )
+
 
 async def manufacturer_name_autocomplete(interaction: discord.Interaction, current: str):
     """Autocomplete for the manufacturer field on /addshiptype — suggests existing names plus free entry."""

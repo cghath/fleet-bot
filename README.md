@@ -183,3 +183,16 @@ The list and file matching has unit tests that need no Discord token:
 ```bash
 python -m unittest discover tests
 ```
+
+## Ship names
+
+Ship names follow api.star-citizen.wiki. The bot used shorter names for some
+ships before, such as "Hercules C2" for "C2 Hercules Starlifter". The first time
+an updated bot starts, it:
+
+1. Saves a copy of the database as `fleet.db.before-ship-merge.bak`.
+2. Moves members' ships to the current names. If someone had the same ship
+   under both names, the quantities are added together.
+
+Old names still work when typed. `/updatecatalog` also renames ships instead of
+adding them twice when the live list uses a different name for one.

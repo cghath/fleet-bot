@@ -65,15 +65,55 @@ MANUFACTURERS = [
 ]
 
 
+_ROMAN = ["", "i", "ii", "iii", "iv", "v"]
+
+
 def normalize(name: str) -> str:
     """Lowercase, drop accents, turn punctuation into spaces."""
     text = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
     text = re.sub(r"[^a-z0-9]+", " ", text).strip()
-    return re.sub(r"\bmk ?2\b", "mk ii", re.sub(r"\bmk ?1\b", "mk i", text))
+    return re.sub(r"\bmk ?([1-5])\b", lambda m: "mk " + _ROMAN[int(m.group(1))], text)
 
 
 def _words(text: str) -> frozenset[str]:
     return frozenset(text.split()) - NOISE_WORDS
+
+
+def _strip_manufacturer(norm: str) -> str:
+    for maker in sorted(MANUFACTURERS, key=len, reverse=True):
+        if norm.startswith(maker + " "):
+            return norm[len(maker) + 1:]
+    return norm
+
+
+def same_ship_key(name: str) -> frozenset[str]:
+    """Equal for two spellings of one ship: 'Hull D' / 'MISC Hull D', 'Spirit A1' / 'A1 Spirit'."""
+    return _words(_strip_manufacturer(normalize(name)))
+
+
+def plan_catalog_sync(
+    existing: list[str], live: list[tuple[str, str]], aliases: dict[str, str]
+) -> tuple[list[tuple[str, str]], dict[str, str]]:
+    """
+    Compare the catalog with the live ship list.
+    Returns (ships to add, {existing name: live name} for the same ship under another name).
+    """
+    live_by_name: dict[str, tuple[str, str]] = {}
+    for name, manufacturer in live:
+        live_by_name.setdefault(name.lower(), (name, manufacturer))
+    by_key: dict[frozenset[str], list[str]] = {}
+    for name, _ in live_by_name.values():
+        by_key.setdefault(same_ship_key(name), []).append(name)
+
+    renames = {}
+    for name in existing:
+        matches = by_key.get(same_ship_key(name), [])
+        if name.lower() not in live_by_name and len(matches) == 1:
+            renames[name] = matches[0]
+
+    known = {n.lower() for n in existing}
+    known |= {old.lower() for old, new in aliases.items() if new.lower() in known}
+    return [ship for key, ship in live_by_name.items() if key not in known], renames
 
 
 # ---------- Quantities ----------
@@ -92,7 +132,7 @@ _QTY_PATTERNS = [
 
 
 class ShipMatcher:
-    def __init__(self, catalog: list[str]):
+    def __init__(self, catalog: list[str], aliases: dict[str, str] | None = None):
         self.catalog = list(catalog)
         self._compact: dict[str, str] = {}
         self._word_sets: list[tuple[str, frozenset[str]]] = []
@@ -103,6 +143,8 @@ class ShipMatcher:
             words = _words(norm)
             self._word_sets.append((name, words))
             vocabulary |= words
+        for old, name in (aliases or {}).items():
+            self._compact.setdefault(normalize(old).replace(" ", ""), name)
         # Short words and model numbers ("MAX", "C2") must be exact: one letter
         # off is usually a different ship, not a typo.
         self._typo_words = sorted(w for w in vocabulary if len(w) >= 4 and w.isalpha())
@@ -137,19 +179,13 @@ class ShipMatcher:
         close = get_close_matches(word, self._typo_words, n=1, cutoff=0.82)
         return close[0] if close else word
 
-    def _strip_manufacturer(self, norm: str) -> str:
-        for maker in sorted(MANUFACTURERS, key=len, reverse=True):
-            if norm.startswith(maker + " "):
-                return norm[len(maker) + 1:]
-        return norm
-
     def match(self, raw: str) -> tuple[str | None, list[str]]:
         """Returns (ship, []) when confident, otherwise (None, closest candidates)."""
         exact = self._exact(raw)
         if exact:
             return exact, []
 
-        norm = self._strip_manufacturer(normalize(raw))
+        norm = _strip_manufacturer(normalize(raw))
         norm = FULL_ALIASES.get(norm, norm)
         exact = self._compact.get(norm.replace(" ", ""))
         if exact:

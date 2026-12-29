@@ -1,12 +1,16 @@
+import asyncio
 import json
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ship_import import ImportProblem, ShipMatcher, read_fleet_file  # noqa: E402
-from ships_seed import SHIP_SEED  # noqa: E402
+import database as db  # noqa: E402
+from ship_import import ImportProblem, ShipMatcher, plan_catalog_sync, read_fleet_file  # noqa: E402
+from ships_seed import RENAMED_SHIPS, SHIP_SEED  # noqa: E402
 
 NAMES = [name for name, _ in SHIP_SEED]
 M = ShipMatcher(NAMES)
@@ -35,9 +39,10 @@ class Matching(unittest.TestCase):
     def test_confident(self):
         for raw, ship in {
             "cutty black": "Cutlass Black", "Drake Cutlas Blak": "Cutlass Black",
-            "connie andromeda": "Constellation Andromeda", "titan": "Avenger Titan",
+            "connie andromeda": "Constellation Mk IV Andromeda", "titan": "Avenger Titan",
             "vultur": "Vulture", "msr": "Mercury Star Runner", "890j": "890 Jump",
-            "C2 Hercules Starlifter": "Hercules C2", "Crusader C2 Hercules": "Hercules C2",
+            "Hercules C2": "C2 Hercules Starlifter", "Crusader C2 Hercules": "C2 Hercules Starlifter",
+            "freelancer": "MISC Freelancer", "aurora mr": "Aurora Mk I MR",
             "santokyai": "San'tok.yāi", "super hornet mk2": "F7C-M Super Hornet Mk II",
             "mole": "MOLE", "idris m": "Idris-M",
         }.items():
@@ -88,6 +93,49 @@ class Files(unittest.TestCase):
     def test_too_many(self):
         with self.assertRaises(ImportProblem):
             M.build_entries([(f"ship {i}", 1) for i in range(301)])
+
+
+class CatalogSync(unittest.TestCase):
+    def test_plan(self):
+        added, renames = plan_catalog_sync(
+            ["Hull D", "Spirit E1", "Sabre", "Custom Ship"],
+            [("MISC Hull D", "M"), ("E1 Spirit", "C"), ("Sabre", "A"), ("sabre", "A"), ("Sabre Raven", "A"),
+             ("Old Name", "X")],
+            {"old name": "Sabre"})
+        self.assertEqual(renames, {"Hull D": "MISC Hull D", "Spirit E1": "E1 Spirit"})
+        self.assertEqual([n for n, _ in added], ["MISC Hull D", "E1 Spirit", "Sabre Raven"])
+
+    def test_seed_has_no_old_names(self):
+        self.assertFalse(set(RENAMED_SHIPS) & set(NAMES))
+
+
+class Merge(unittest.TestCase):
+    def test_merge(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "t.db")
+
+            async def run():
+                await db.init_db(path)
+                for name in ["Hercules C2", "C2 Hercules Starlifter", "Carrack"]:
+                    await db.catalog_add(path, name)
+                await db.fleet_add(path, 1, 10, "Hercules C2", 2)
+                await db.fleet_add(path, 1, 10, "C2 Hercules Starlifter", 1)
+                await db.fleet_add(path, 1, 11, "Hercules C2", 1)
+                await db.fleet_add(path, 1, 11, "Carrack", 1)
+                self.assertEqual(await db.apply_renames(path, RENAMED_SHIPS), (1, 2))
+                self.assertEqual(await db.fleet_get_user(path, 1, 10), [("C2 Hercules Starlifter", 3)])
+                self.assertEqual(dict(await db.fleet_get_user(path, 1, 11)),
+                                 {"C2 Hercules Starlifter": 1, "Carrack": 1})
+                self.assertEqual(await db.catalog_resolve(path, "hercules c2"), "C2 Hercules Starlifter")
+                self.assertFalse(await db.catalog_add(path, "Hercules C2"))
+                await db.seed_catalog(path, SHIP_SEED + [("Hercules C2", "x")])
+                self.assertNotIn("Hercules C2", await db.catalog_all(path))
+                self.assertEqual(await db.apply_renames(path, RENAMED_SHIPS), (0, 0))
+                backup = path + ".before-ship-merge.bak"
+                self.assertEqual(dict(await db.fleet_get_user(backup, 1, 10)),
+                                 {"Hercules C2": 2, "C2 Hercules Starlifter": 1})
+
+            asyncio.run(run())
 
 
 if __name__ == "__main__":
